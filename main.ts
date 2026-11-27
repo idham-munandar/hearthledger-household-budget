@@ -34,3 +34,49 @@ writeFileSync(
   join(out, 'dossier.json'),
   buildDossier(out, { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, app_max_files: 993, app_max_bytes: 16777216 }),
 );
+
+// ---------------------------------------------------------------------------
+// My own post-build step, added after the handover above: once the dossier
+// is sitting in the output folder, walk everything this run produced and
+// leave a small manifest beside it. The manifest names each shipped file
+// together with its size in bytes, and it pins the dossier down with a
+// SHA-256 fingerprint, so anyone who picks the output up can confirm at a
+// glance that the dossier they are reading is the very one this run wrote.
+// Nothing above this comment changes: the copying and the dossier write
+// behave exactly as they did, byte for byte.
+
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { relative } from 'node:path';
+
+function collectFiles(dir, acc) {
+  // Depth-first walk: folders get opened, files get measured and noted.
+  for (const name of readdirSync(dir).sort()) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) {
+      collectFiles(full, acc);
+    } else {
+      acc.push({ path: relative(out, full), bytes: statSync(full).size });
+    }
+  }
+}
+
+const dossierPath = join(out, 'dossier.json');
+const dossierBytes = readFileSync(dossierPath);
+const dossierSha256 = createHash('sha256').update(dossierBytes).digest('hex');
+
+const shipped = [];
+collectFiles(out, shipped);
+// The walk happened before this file existed, so the manifest never lists
+// itself; its own size would be a moving target anyway.
+const manifest = {
+  generated_by: 'main.ts entry manifest step',
+  file_count: shipped.length,
+  total_bytes: shipped.reduce((sum, f) => sum + f.bytes, 0),
+  dossier: { path: 'dossier.json', bytes: dossierBytes.length, sha256: dossierSha256 },
+  files: shipped,
+};
+writeFileSync(join(out, 'entry-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+console.log(`Entry manifest: ${manifest.file_count} files shipped, ${manifest.total_bytes} bytes in total.`);
+console.log(`Dossier fingerprint (sha256): ${dossierSha256}`);
